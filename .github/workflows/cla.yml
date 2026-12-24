@@ -15,9 +15,11 @@ on:
         type: string
         required: true
       allowlist:
-        description: Logins that never sign, comma separated; a * matches anything.
+        description: >-
+          Who never signs, comma separated: a login, where a * matches anything, or id: and an account number,
+          which outlives a rename and cannot be taken over with the old login.
         type: string
-        default: rgdevment,dependabot[bot],github-actions[bot]
+        default: id:10289498,dependabot[bot],github-actions[bot]
       sign-phrase:
         description: The comment that signs; case and a closing full stop decide nothing.
         type: string
@@ -44,7 +46,7 @@ on:
         value: ${{ jobs.signature.outputs.status }}
     secrets:
       signatures-token:
-        description: Fine-grained token with contents write on rgdevment/cla-signatures and nothing else.
+        description: Fine-grained token with contents write on the owner's cla-signatures and nothing else.
         required: true
 
 permissions: {}
@@ -70,7 +72,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
           SIGNATURES_TOKEN: ${{ secrets.signatures-token }}
-          SIGNATURES_REPOSITORY: rgdevment/cla-signatures
+          SIGNATURES_REPOSITORY: ${{ github.repository_owner }}/cla-signatures
           PROJECT: ${{ inputs.project }}
           DOCUMENT_URL: ${{ inputs.document-url }}
           ALLOWLIST: ${{ inputs.allowlist }}
@@ -112,11 +114,11 @@ jobs:
           }
 
           version_in() {
-            grep -oE 'version [0-9]+(\.[0-9]+)+' | head -n 1 | cut -d' ' -f2
+            tr -s '[:space:]' ' ' | grep -oE 'version [0-9]+(\.[0-9]+)+' | head -n 1 | cut -d' ' -f2
           }
 
           minimum_in() {
-            grep -oE 'version [0-9]+(\.[0-9]+)+ or later' | head -n 1 | cut -d' ' -f2
+            tr -s '[:space:]' ' ' | grep -oE 'version [0-9]+(\.[0-9]+)+ or later' | head -n 1 | cut -d' ' -f2
           }
 
           current_version() {
@@ -164,12 +166,14 @@ jobs:
           }
 
           allowed() {
-            local login=$1 pattern
+            local login=$1 id=${2:-} pattern
             local IFS=,
             for pattern in $ALLOWLIST; do
               pattern=$(printf '%s' "$pattern" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
               [ -n "$pattern" ] || continue
-              if [[ $pattern == *'*'* ]]; then
+              if [[ $pattern == id:* ]]; then
+                [ -n "$id" ] && [ "$id" = "${pattern#id:}" ] && return 0
+              elif [[ $pattern == *'*'* ]]; then
                 pattern=${pattern//[/\\[}
                 pattern=${pattern//]/\\]}
                 # shellcheck disable=SC2053
@@ -188,7 +192,7 @@ jobs:
               [ -n "$kind" ] || continue
               signed=
               if [ "$kind" = account ]; then
-                allowed "$shown" && continue
+                allowed "$shown" "$key" && continue
                 found=$(standing "$signatures" "$key")
                 [ "$found" = signed ] && continue
                 [ "$found" = unsigned ] || signed=${found#outdated$'\t'}
