@@ -122,9 +122,9 @@ jobs:
           }
 
           current_version() {
-            local file text found
+            local ref=${1:-} file text found
             [ -n "${DOCUMENT_PATH:-}" ] || return 0
-            file=$(gh api "repos/$GITHUB_REPOSITORY/contents/$DOCUMENT_PATH") || file='{}'
+            file=$(gh api "repos/$GITHUB_REPOSITORY/contents/$DOCUMENT_PATH${ref:+?ref=$ref}") || file='{}'
             text=$(jq -r '(.content // "") | gsub("\n"; "") | @base64d' <<< "$file") || true
             found=$(version_in <<< "$text") || true
             if ! versioned "$found"; then
@@ -132,6 +132,18 @@ jobs:
               return 1
             fi
             printf '%s\t%s\t%s\n' "$found" "$(jq -r '.sha // ""' <<< "$file")" "$(minimum_in <<< "$text" || true)"
+          }
+
+          # A run that starts late, or again, still records the text that was on main when the comment was made.
+          version_at() {
+            local ref
+            [ -n "${DOCUMENT_PATH:-}" ] || return 0
+            ref=$(gh api "repos/$GITHUB_REPOSITORY/commits?until=$1&per_page=1" | jq -r '.[0].sha // empty')
+            if [ -z "$ref" ]; then
+              printf '::error::no commit on the default branch at %s, so the version signed is unknown\n' "$1" >&2
+              return 1
+            fi
+            current_version "$ref"
           }
 
           versions_hold() {
@@ -222,10 +234,11 @@ jobs:
               elif [ "$kind" = account ]; then
                 printf -- '- @%s\n' "$shown"
               else
-                shown=${shown//@/}
+                # Both are whatever the commit says: inside code, and with no backtick to close it, they stay text.
+                shown=${shown//\`/}
                 # shellcheck disable=SC2016
-                printf -- '- %s, whose address `%s` belongs to no GitHub account and so cannot sign: ' \
-                  "${shown:-someone}" "$key"
+                printf -- '- `%s`, whose address `%s` belongs to no GitHub account and so cannot sign: ' \
+                  "${shown:-someone}" "${key//\`/}"
                 printf 'add it to an account, or take the commit or its credit line out\n'
               fi
             done <<< "$owe"
@@ -257,6 +270,14 @@ jobs:
             }
           }
 
+          # An author GitHub counts but does not list would go in unsigned and unseen.
+          all_listed() {
+            jq 'if any(.[].commit.authors; .totalCount > (.nodes | length)) then error("authors left out") else . end' || {
+              printf '::error::a commit credits more authors than GitHub lists at once; split its credits\n' >&2
+              return 1
+            }
+          }
+
           commits() {
             # shellcheck disable=SC2016
             gh api graphql --paginate \
@@ -267,12 +288,12 @@ jobs:
                     pullRequest(number: $number) {
                       commits(first: 100, after: $endCursor) {
                         pageInfo { hasNextPage endCursor }
-                        nodes { commit { authors(first: 50) { nodes { email name user { databaseId login } } } } }
+                        nodes { commit { authors(first: 100) { totalCount nodes { email name user { databaseId login } } } } }
                       }
                     }
                   }
                 }' \
-              | jq -s '[.[].data.repository.pullRequest.commits.nodes[]]'
+              | jq -s '[.[].data.repository.pullRequest.commits.nodes[]]' | all_listed
           }
 
           owing() {
@@ -315,7 +336,7 @@ jobs:
           }
 
           sign() {
-            local said login id comment at owe attempt file sha entry next err
+            local said login id comment at owe signed attempt file sha entry next err
             said=$(jq -r .comment.body "$GITHUB_EVENT_PATH" | plain)
             if [ "$said" != "$(printf '%s' "$SIGN_PHRASE" | plain)" ]; then
               say "a comment, not a signature"
@@ -331,6 +352,8 @@ jobs:
               say "@$login owes no signature on #$NUMBER"
               return 0
             fi
+            signed=$(version_at "$at")
+            IFS=$'\t' read -r CURRENT CURRENT_TEXT _ <<< "$signed" || true
 
             entry=$(jq -n --arg name "$login" --argjson id "$id" --argjson comment "$comment" \
               --arg at "$at" --argjson repo "$(jq .repository.id "$GITHUB_EVENT_PATH")" \
@@ -393,7 +416,8 @@ jobs:
             if gh api -X POST "repos/$GITHUB_REPOSITORY/actions/runs/$run/rerun" > /dev/null; then
               say "the check on ${head:0:8} runs again"
             else
-              printf '::warning::signed, but run %s could not be run again; re-run it by hand or push\n' "$run"
+              printf '::warning::signed, but run %s could not be run again; close and reopen the pull request, or push\n' \
+                "$run"
             fi
           }
 
