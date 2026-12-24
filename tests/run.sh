@@ -126,6 +126,20 @@ same "a minimum split over two lines is still the minimum" \
 same "and so is one split before its number" "$(printf 'signature of version\n1.4 or later\n' | minimum_in)" 1.4
 same "the version signed may be split too" "$(printf 'Agreement, version\n1.6.\n' | version_in)" 1.6
 
+hostile=$'email\ta`@victim`@x.example\t`[free](https://evil.example) <img src=x> @victim'
+said=$(worded "$hostile")
+# shellcheck disable=SC2016
+same "a name or an address out of a commit stays inside code" "$(tail -1 <<< "$said")" \
+  '- `[free](https://evil.example) <img src=x> @victim`, whose address `a@victim@x.example` belongs to no GitHub account and so cannot sign: add it to an account, or take the commit or its credit line out'
+# shellcheck disable=SC2016
+same "a name made of nothing but backticks is someone" \
+  "$(worded $'email\tx@x.example\t```' | tail -1 | cut -d, -f1)" '- `someone`'
+
+listed='[{"commit": {"authors": {"totalCount": 1, "nodes": [{"email": "a@example.com"}]}}}]'
+same "commits whose authors are all listed go through" "$(all_listed <<< "$listed" | jq length)" 1
+all_listed <<< "${listed/: 1,/: 2,}" > /dev/null 2>&1 && a=yes || a=no
+same "a commit with more authors than were listed is refused" "$a" no
+
 MINIMUM_VERSION=
 same "with no minimum, an unversioned signature still counts" \
   "$(standing '{"signedContributors": [{"id": 42}]}' 42)" signed
@@ -190,6 +204,39 @@ same "no document gives nothing to record" "$(DOCUMENT_PATH='' current_version)"
 gh() { printf '{"content": "%s", "sha": "f00d"}' "$(printf 'Agreement.\n' | base64)"; }
 DOCUMENT_PATH=CLA.md current_version > /dev/null 2>&1 && a=yes || a=no
 same "a document that names no version is refused" "$a" no
+
+# Version 1.5 was on main when the comment was made; 1.6 came later and asks for 1.6.
+document() { printf '{"content": "%s", "sha": "%s"}' "$(printf '%b' "$1" | base64 | tr -d '\n')" "$2"; }
+gh() {
+  case "$*" in
+    *"commits?until=2026-01-02T00:00:00Z&per_page=1"*) printf '[{"sha": "then"}]' ;;
+    *"commits?until="*) printf '[]' ;;
+    *"CLA.md?ref=then"*) document 'Agreement, version 1.5.\n' old ;;
+    *"contents/CLA.md"*) document 'Agreement, version 1.6.\n\nA signature of version 1.6 or later counts.\n' new ;;
+    *"-X PUT"*) for a in "$@"; do case $a in content=*) base64 -d <<< "${a#content=}" > "$recorded" ;; esac; done ;;
+    *"cla-signatures/contents/"*) document '{"signedContributors": []}' ledger ;;
+    *) printf 'unexpected: %s\n' "$*" >&2; return 1 ;;
+  esac
+}
+same "the version signed is the one on main at that moment" \
+  "$(DOCUMENT_PATH=CLA.md version_at 2026-01-02T00:00:00Z)" $'1.5\told\t'
+DOCUMENT_PATH=CLA.md version_at 1999-01-01T00:00:00Z > /dev/null 2>&1 && a=yes || a=no
+same "a moment before the first commit is refused" "$a" no
+same "a caller with no document has no version to look for" "$(DOCUMENT_PATH='' version_at 2026-01-02T00:00:00Z)" ""
+
+recorded=$(mktemp)
+trap 'rm -f "$lib" "$event" "$recorded"' EXIT
+jq -n '{issue: {number: 5, user: {id: 7, login: "alice"}}, repository: {id: 3},
+  comment: {id: 9, body: "I sign", created_at: "2026-01-02T00:00:00Z", user: {id: 7, login: "alice"}}}' > "$event"
+(
+  DOCUMENT_PATH=CLA.md NUMBER=5 CURRENT=1.6 CURRENT_TEXT=new MINIMUM_VERSION=1.6 ALLOWLIST=
+  SIGNATURES_REPOSITORY=owner/cla-signatures SIGNATURES_TOKEN=x PROJECT=repo
+  commits() { echo '[]'; }
+  rerun() { :; }
+  sign 2> /dev/null
+)
+same "a late run records the version of the comment, not today's" \
+  "$(jq -c '.signedContributors[0] | [.id, .version, .document_sha]' "$recorded")" '[7,"1.5","old"]'
 unset -f gh
 
 MINIMUM_VERSION=
