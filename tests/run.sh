@@ -73,6 +73,25 @@ same "a star matches the rest" "$a" yes
 allowed rgdevment2 && a=yes || a=no
 same "a prefix is not the name" "$a" no
 
+ALLOWLIST='id:1,dependabot[bot]'
+allowed renamed 1 && a=yes || a=no
+same "an account number is allowed under any login" "$a" yes
+allowed rgdevment 999 && a=yes || a=no
+same "somebody else on the old login is not" "$a" no
+allowed renamed 12 && a=yes || a=no
+same "a number that starts the same is not the number" "$a" no
+allowed renamed && a=yes || a=no
+same "no number is no match" "$a" no
+ALLOWLIST='id:'
+allowed renamed '' && a=yes || a=no
+same "an empty number lets nobody through" "$a" no
+
+exempt=$(awk '/^      allowlist:$/ { found = 1 } found && /^        default: / { print $2; exit }' "$workflow")
+same "nobody is exempt by a login that can be renamed" \
+  "$(tr ',' '\n' <<< "$exempt" | grep -vE '^id:[0-9]+$|\[bot\]$')" ""
+
+ALLOWLIST='rgdevment, dependabot[bot] ,ci-*'
+
 signatures='{"signedContributors": [{"name": "olduser", "id": 42}]}'
 everyone=$({ printf '%s\n' "$people_seen"; opener; } | sort -u -t $'\t' -k1,2)
 same "who still owes a signature" "$(unsigned "$signatures" <<< "$everyone")" "$(printf '%s\n' \
@@ -101,6 +120,11 @@ same "the comment carries its marker first" "$(head -1 <<< "$said")" "$marker"
 same "the comment names an account by mention" "$(grep -c '^- @alice$' <<< "$said")" 1
 same "an address is never mentioned as a login" "$(grep -c '@bot@tool' <<< "$said")" 0
 same "the phrase is quoted" "$(grep -c '^> I sign$' <<< "$said")" 1
+
+same "a minimum split over two lines is still the minimum" \
+  "$(printf 'A signature of version 1.3 or\nlater counts.\n' | minimum_in)" 1.3
+same "and so is one split before its number" "$(printf 'signature of version\n1.4 or later\n' | minimum_in)" 1.4
+same "the version signed may be split too" "$(printf 'Agreement, version\n1.6.\n' | version_in)" 1.6
 
 MINIMUM_VERSION=
 same "with no minimum, an unversioned signature still counts" \
